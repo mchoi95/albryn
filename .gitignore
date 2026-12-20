@@ -1,0 +1,4 @@
+node_modules/
+tools/audiotest/out/
+tools/gallery/_*.js
+dist/app.js

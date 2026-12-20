@@ -1,0 +1,20 @@
+{
+  "name": "albryn",
+  "version": "1.0.0",
+  "description": "Albryn: The Five Wellsprings, a stained-glass rune-matching battle game for phones",
+  "main": "index.js",
+  "scripts": {
+    "build": "node tools/build.cjs",
+    "dev": "node tools/build.cjs --dev",
+    "balance": "node sim/report.mjs 6 40",
+    "calibrate": "DAMP=1 node sim/calibrate.mjs 5 60",
+    "playtest": "node tools/play/full.cjs 2"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  },
+  "private": true
+}
