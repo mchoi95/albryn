@@ -105,7 +105,7 @@ export function sceneScreen(meta, { id, part = 'before', onDone, replay = false 
   const tw = Math.round(Math.max(280, W - 64)), th = Math.round(tw * 0.9);
   const bg = lazyImg('scene' + reg.id + 'tab' + DPR, () => sceneCanvas(reg.id, Math.round(tw * DPR), Math.round(th * DPR)), 'tab-bg');
   const shade = h('div.tab-shade');
-  const left = h('div.slot.left'), right = h('div.slot.right');
+  const left = h('div.sc-slot.left'), right = h('div.sc-slot.right');
   const tableau = h('div.tableau', {}, bg, shade, right, left, h('div.tab-frame'));
   const placeName = h('div.tab-place', {}, d.name);
   tableau.append(placeName);
