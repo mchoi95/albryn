@@ -2,8 +2,9 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const dev = process.argv.includes('--dev');
-execSync(`node_modules/.bin/esbuild src/main.js --bundle --format=iife ${dev ? '' : '--minify'} --target=es2020 --outfile=dist/app.js --loader:.css=text`, { stdio: 'inherit' });
-const js = fs.readFileSync('dist/app.js', 'utf8');
+const D = process.env.OUTDIR || 'dist'; fs.mkdirSync(D, { recursive: true });
+execSync(`node_modules/.bin/esbuild src/main.js --bundle --format=iife ${dev ? '' : '--minify'} --target=es2020 --outfile=${D}/app.js --loader:.css=text`, { stdio: 'inherit' });
+const js = fs.readFileSync(`${D}/app.js`, 'utf8');
 const fonts = fs.readFileSync('assets/fonts/embedded.css', 'utf8');
 const css = fs.existsSync('src/ui/style.css') ? fs.readFileSync('src/ui/style.css', 'utf8') : '';
 const html = `<!doctype html>
@@ -23,6 +24,6 @@ ${css}</style>
 </head><body><div id="meta"></div><div id="battle"></div>
 <script>${js.replace(/<\/script/g, '<\\/script')}</script>
 </body></html>`;
-fs.writeFileSync('dist/index.html', html);
-fs.unlinkSync('dist/app.js');
-console.log('dist/index.html', (html.length / 1024).toFixed(0) + ' KB');
+fs.writeFileSync(`${D}/index.html`, html);
+fs.unlinkSync(`${D}/app.js`);
+console.log(`${D}/index.html`, (html.length / 1024).toFixed(0) + ' KB');

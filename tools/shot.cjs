@@ -4,7 +4,7 @@ const { execSync } = require('child_process');
 const fs = require('fs'); const path = require('path');
 (async () => {
   const [entry, out, w = 900, h = 900, sc = 1] = process.argv.slice(2);
-  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/shot';
+  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/shot' + (process.env.TAG ? '_' + process.env.TAG : '');
   fs.mkdirSync(tmp, { recursive: true });
   execSync(`node_modules/.bin/esbuild ${entry} --bundle --format=iife --outfile=${tmp}/b.js`, { stdio: 'inherit' });
   const css = fs.readFileSync('assets/fonts/embedded.css', 'utf8');

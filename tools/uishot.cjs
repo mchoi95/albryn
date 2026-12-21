@@ -5,7 +5,7 @@ const fs = require('fs');
 (async () => {
   const [prefix, ...shots] = process.argv.slice(2);
   const W = +(process.env.W || 390), H = +(process.env.H || 844);
-  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/ui';
+  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/ui' + (process.env.TAG ? '_' + process.env.TAG : '');
   fs.mkdirSync(tmp, { recursive: true });
   execSync(`node_modules/.bin/esbuild tools/gallery/ui.js --bundle --format=iife --outfile=${tmp}/b.js`, { stdio: 'inherit' });
   const fonts = fs.readFileSync('assets/fonts/embedded.css', 'utf8');

@@ -2,7 +2,7 @@
 // usage: node tools/play/full.cjs [dungeonsToPlay]
 const { chromium, devices } = require('playwright');
 const fs = require('fs');
-const OUT = '/tmp/claude-0/s/919678816937/scratchpad/full';
+const OUT = '/tmp/claude-0/s/919678816937/scratchpad/full' + (process.env.TAG ? '_' + process.env.TAG : '');
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const nD = +(process.argv[2] || 1);
@@ -12,7 +12,7 @@ const OUT = '/tmp/claude-0/s/919678816937/scratchpad/full';
   const errs = [];
   page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message + ' ' + (e.stack || '').split('\n')[1]));
-  await page.goto('file:///home/user/albryn/dist/index.html');
+  await page.goto('file://' + (process.env.FILE || '/home/user/albryn/dist/index.html'));
   const cdp = await ctx.newCDPSession(page);
   const T = {
     async down(x, y) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] }); },

@@ -4,9 +4,9 @@ const { chromium, devices } = require('playwright');
 const { execSync } = require('child_process');
 const fs = require('fs');
 (async () => {
-  const [entry, script, out = '/tmp/claude-0/s/919678816937/scratchpad/play'] = process.argv.slice(2);
+  const [entry, script, out = '/tmp/claude-0/s/919678816937/scratchpad/play' + (process.env.TAG ? '_' + process.env.TAG : '')] = process.argv.slice(2);
   fs.mkdirSync(out, { recursive: true });
-  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/playbuild';
+  const tmp = '/tmp/claude-0/s/919678816937/scratchpad/playbuild' + (process.env.TAG ? '_' + process.env.TAG : '');
   fs.mkdirSync(tmp, { recursive: true });
   execSync(`node_modules/.bin/esbuild ${entry} --bundle --format=iife --outfile=${tmp}/b.js --loader:.css=text`, { stdio: 'inherit' });
   const css = fs.readFileSync('assets/fonts/embedded.css', 'utf8');
