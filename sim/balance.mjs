@@ -3,7 +3,7 @@
 import { makeRng } from '../src/core/rng.js';
 import { Battle } from '../src/core/combat.js';
 import { resolveBoard, findMatches } from '../src/core/board.js';
-import { planMove, chooseActives, applyPath } from '../src/core/bot.js';
+import { planMove, chooseActives, applyPath, PROFILES } from '../src/core/bot.js';
 import { DUNGEONS } from '../src/data/dungeons.js';
 import { HERO_BY_ID } from '../src/data/heroes.js';
 import { newSave, grantRewards, partyEntries, canEvolve, evolve, readTome, summon, isUnlocked } from '../src/core/progression.js';
@@ -13,20 +13,25 @@ export function runBattle(party, dungeon, profile, seed, opts = {}) {
   const rng = makeRng(seed);
   const b = new Battle({ party, dungeon, rng });
   b.startFloor();
+  b._dud = 0;
   let guard = 0;
   const floorTurns = [];
   let ft = 0;
   while (!b.over && guard++ < 300) {
     if (b.aliveEnemies().length === 0) { floorTurns.push(ft); ft = 0; b.startFloor(); if (b.over) break; continue; }
-    // target the boss / lowest-HP enemy like a person would
+    // target the boss / lowest-HP enemy like a person would (beginners just hit whatever is first)
     const alive = b.aliveEnemies();
     const boss = alive.find((e) => e.boss);
-    b.target = boss ? boss.idx : alive.reduce((a, z) => (z.hp < a.hp ? z : a)).idx;
+    const P = PROFILES[profile] || {};
+    if (P.smartTarget !== false) b.target = boss ? boss.idx : alive.reduce((a, z) => (z.hp < a.hp ? z : a)).idx;
+    b.ensurePlayable();
     for (const i of chooseActives(b, profile, rng)) { b.useActive(i); if (b.over) break; }
     if (b.over || b.aliveEnemies().length === 0) continue;
     const plan = planMove(b, profile, rng);
     applyPath(b.board, plan.path);
-    const { groups } = resolveBoard(b.board, rng, b.weights, true);
+    const { groups } = resolveBoard(b.board, rng, b.skyWeights(), true);
+    // as in the game, a drag that makes no match costs nothing: the player simply tries again
+    if (!groups.length) { if (++b._dud > 3) { b._dud = 0; } else continue; }
     b.playerAttack(groups);
     ft++;
     if (b.over) break;
@@ -36,6 +41,8 @@ export function runBattle(party, dungeon, profile, seed, opts = {}) {
   floorTurns.push(ft);
   const c = b.stats.combos;
   return {
+    steadfast: b.stats.steadfast, combos: c,
+    dmgRound: b.stats.rounds ? b.stats.dmgTaken / b.maxHp / b.stats.rounds : 0, maxHit: b.stats.maxHit, maxHitU: b.stats.maxHitU || 0, maxRound: b.stats.maxRound,
     win: b.over === 'win', floor: b.floor, minHp: b.stats.minHp, turns: b.stats.turns, hpLeft: b.hpNow / b.maxHp,
     avgCombo: c.reduce((a, z) => a + z, 0) / Math.max(1, c.length), maxCombo: b.stats.maxCombo, floorTurns,
   };
@@ -94,6 +101,41 @@ export function campaign(profile, seed, log = false, snaps = null, saveSnaps = n
     if (!won) { report.push({ d: d.id, attempts, grind, stuck: true }); break; }
   }
   return { report, battles, save };
+}
+
+// The roster a player has on first reaching each dungeon, having won every earlier dungeon once.
+// mode 'naive': never visits the Chapel, never reads tomes, keeps the default party (recruits
+// auto-join) — the least-prepared beginner. mode 'engaged': summons, evolves, reads tomes and
+// takes the Abbey's counsel for the party.
+export function arrivalSaves(mode, seed = 1) {
+  const rng = makeRng(seed);
+  const save = newSave();
+  const out = {};
+  for (const d of DUNGEONS) {
+    if (mode === 'engaged') { prep(save, rng); useTomes(save); save.party = suggestParty(save, d); }
+    out[d.id] = JSON.parse(JSON.stringify(save));
+    grantRewards(save, d, rng);
+  }
+  return out;
+}
+
+// First-attempt win rate at each dungeon for a profile with arrival saves.
+export function firstAttempt(profile, mode, runs, seeds = [1, 2, 3], ids = DUNGEONS.map((d) => d.id)) {
+  const res = {};
+  const saves = seeds.map((s) => arrivalSaves(mode, s));
+  for (const id of ids) {
+    const d = DUNGEONS.find((x) => x.id === id);
+    let w = 0, n = 0, turns = 0, minHp = 0, combos = 0, cn = 0, stead = 0, dr = 0, drn = 0, mh = 0, mr = 0;
+    for (let r = 0; r < runs; r++) {
+      const sv = saves[r % saves.length][id];
+      const out = runBattle(partyEntries(sv), d, profile, 7000 + r * 31);
+      n++; if (out.win) { w++; turns += out.turns; minHp += out.minHp; }
+      combos += out.combos.reduce((a, z) => a + z, 0); cn += out.combos.length; stead += out.steadfast ? 1 : 0;
+      if (out.dmgRound) { dr += out.dmgRound; drn++; } mh = Math.max(mh, out.maxHit); mr = Math.max(mr, out.maxRound);
+    }
+    res[id] = { win: w / n, turns: w ? turns / w : 0, minHp: w ? minHp / w : 0, combo: combos / Math.max(1, cn), stead: stead / n, dmgRound: drn ? dr / drn : 0, maxHit: mh, maxRound: mr };
+  }
+  return res;
 }
 
 // Win rate for each dungeon given the party a campaign player would have at that point.

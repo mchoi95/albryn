@@ -2,6 +2,7 @@
 import { HERO_BY_ID, heroStats } from '../data/heroes.js';
 import { MONSTERS } from '../data/monsters.js';
 import { elementMult } from '../data/elements.js';
+import { guardMult } from './combat.js';
 
 function enemyProfile(dungeon) {
   // weight each enemy element by HP share; bosses dominate
@@ -12,7 +13,15 @@ function enemyProfile(dungeon) {
     else w[m.element] += m.hp * (m.boss ? 1.5 : 1);
   }
   const tot = w.reduce((a, b) => a + b, 0) || 1;
-  return w.map((x) => x / tot);
+  const prof = w.map((x) => x / tot);
+  // foes that ward themselves against one element (e.g. a boss immune to Gloam) blunt that counter
+  prof.warded = new Array(5).fill(0);
+  for (const floor of dungeon.floors) for (const id of floor) {
+    const m = MONSTERS[id], ai = m.ai || {};
+    const acts = [ai.preempt, ...(ai.cycle || []), ...(ai.triggers || []).map((t) => t.act)].filter(Boolean);
+    for (const a of acts) if (a.t === 'elemWard') prof.warded[a.elem] = Math.max(prof.warded[a.elem], (m.hp * (m.boss ? 1.5 : 1)) / tot);
+  }
+  return prof;
 }
 
 function adv(el, prof) {
@@ -47,7 +56,7 @@ function teamScore(team, prof) {
   const els = new Array(5).fill(0);
   for (const h of team) {
     const st = heroStats(h.def, h.e.lv, h.e.evolved);
-    atk += st.atk * leaderMult(L, h, team) * adv(h.def.element, prof);
+    atk += st.atk * leaderMult(L, h, team) * adv(h.def.element, prof) * (1 - 0.6 * Math.min(1, prof.warded ? prof.warded[h.def.element] : 0));
     let hm = 1;
     if (L.hp && (L.hp.elems === 'all' || L.hp.elems.includes(h.def.element))) hm = L.hp.mult;
     hp += st.hp * hm;
@@ -59,13 +68,27 @@ function teamScore(team, prof) {
   const stacking = Math.max(...els);
   const boardUse = 0.55 + 0.1 * coverage + 0.06 * stacking;
   let s = atk * boardUse + hp * 0.25 + rcv * 0.9;
+  // elemental guard: foes bite harder into heroes of the element they beat (see combat FAIR.elemDef)
+  let inc = 0;
+  for (const h of team) for (let d = 0; d < 5; d++) inc += prof[d] * guardMult(d, h.def.element);
+  s /= Math.pow(1 + 0.6 * (inc / team.length - 1), 0.8);
   s *= 1 + (L.dr || 0) * 0.8 + (L.time || 0) * 0.08 + (L.regen || 0) * 0.04;
   return s;
 }
 
 export function suggestParty(save, dungeon) {
   const prof = enemyProfile(dungeon);
-  const pool = Object.keys(save.heroes).map((id) => ({ id, def: HERO_BY_ID[id], e: save.heroes[id] }));
+  let pool = Object.keys(save.heroes).map((id) => ({ id, def: HERO_BY_ID[id], e: save.heroes[id] }));
+  // never suggest a badly under-levelled hero while enough seasoned ones remain: a fresh summon at
+  // level 1 drags the whole company down however well its element suits the road. (Judged on power,
+  // not level — an evolved hero at level 1 is already stronger than it was at its old cap.)
+  if (pool.length > 5) {
+    const pow = (x) => { const st = heroStats(x.def, x.e.lv, x.e.evolved); return st.atk + st.hp * 0.3 + st.rcv * 1.5; };
+    const ps = pool.map(pow).sort((a, b) => b - a);
+    const ref = ps[4];                                       // the 5th-strongest hero in the roster
+    const keep = pool.filter((x) => pow(x) >= ref * 0.72);
+    if (keep.length >= 5) pool = keep;
+  }
   let best = null, bestScore = -1;
   for (const lead of pool) {
     const team = [lead];

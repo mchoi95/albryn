@@ -1,15 +1,16 @@
-// The world map (a mappa mundi on vellum) and dungeon scouting.
-import { h, button, icon, illum, lazyImg, monsterImg, shieldImg, roundelImg, itemImg, sheet, elName, fmt } from '../kit.js';
+// The journey map (the Mappa Albrynis, an illuminated leaf you scroll down) and dungeon scouting.
+import { h, button, icon, illum, lazyImg, monsterImg, shieldImg, roundelImg, itemImg, sheet, elName, fmt, toast } from '../kit.js';
 import { DPR, ruleSVG } from '../art.js';
-import { mapCanvas } from '../mapart.js';
+import { journeyState, journeyGold, pilgrimSprite } from '../mapart.js';
+import { MAP_W, MAP_H, PLACES, road } from '../mapdata.js';
 import { REGIONS, DUNGEONS, DUNGEON_BY_ID, REGION_BY_ID } from '../../data/dungeons.js';
 import { MONSTERS } from '../../data/monsters.js';
 import { ITEMS } from '../../data/heroes.js';
 import { ELEMENTS, strongAgainst } from '../../data/elements.js';
 import { isUnlocked } from '../../core/progression.js';
 import { sceneCanvas } from '../../render/scenes.js';
+import { STORY, taleSeen } from '../../data/story.js';
 
-const MW = 360, MH = 470;
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII'];
 export { ROMAN };
 
@@ -25,36 +26,103 @@ export function purseRow(save) {
   return row;
 }
 
-function regionState(save, r) {
-  const ds = DUNGEONS.filter((d) => d.region === r.id);
-  const open = ds.some((d) => isUnlocked(save, d));
-  const done = ds.every((d) => save.cleared[d.id]);
-  const current = open && !done;
-  return { ds, open, done, current };
+// ── the journey map ──
+const MAP_DPR = Math.min(DPR, 2);
+const STATE = new Map();
+function stateCanvas(n) {
+  const k = n + '@' + MAP_DPR;
+  if (!STATE.has(k)) { if (STATE.size > 3) STATE.delete(STATE.keys().next().value); STATE.set(k, journeyState(n, MAP_DPR)); }
+  // each page gets its own copy, so the page turning away keeps its picture
+  const src = STATE.get(k), c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  return c;
 }
+// the gilded parts of the leaf, as a mask for the light that travels over the gold
+const GOLDURL = new Map();
+function goldSheen(n, el) {
+  const apply = (u) => { el.style.webkitMaskImage = el.style.maskImage = `url(${u})`; el.classList.add('on'); };
+  if (GOLDURL.has(n)) { apply(GOLDURL.get(n)); return; }
+  setTimeout(() => journeyGold(n, MAP_DPR).toBlob((b) => { if (!b) return; const u = URL.createObjectURL(b); GOLDURL.set(n, u); apply(u); }), 400);
+}
+let PILGRIM = null;
+function pilgrimURL() { return PILGRIM || (PILGRIM = pilgrimSprite(Math.round(30 * MAP_DPR * 1.5)).toDataURL()); }
+const pct = (x, y) => ({ left: (x / MAP_W) * 100 + '%', top: (y / MAP_H) * 100 + '%' });
+// the pilgrim stands a little to the west of the place, so the picture stays clear
+const PIL_DX = -27, PIL_DY = 12;
 
 export function mapScreen(meta) {
   const app = meta.app, save = app.save;
-  const { page, body, foot } = meta.page({ kicker: 'Mappa Albrynis', title: 'The Realm of Albryn', nav: true, right: meta.purse(), cls: 'mappage' });
-  const wrap = h('div.mapwrap');
-  wrap.append(lazyImg('map' + DPR, () => mapCanvas(MW, MH, DPR), 'mapimg'));
-  for (const r of REGIONS) {
-    const st = regionState(save, r);
-    const b = h('button.region' + (st.open ? '' : '.locked') + (st.done ? '.done' : '') + (st.current ? '.current' : ''), {
-      type: 'button', style: { left: (r.map.x * 100) + '%', top: (r.map.y * 100) + '%' },
-      'aria-label': r.name,
-    }, roundelImg(r.element, 44, 'roundel', !st.open), h('span.rlabel', {}, r.name.replace(/^The /, '').replace(/ of .*/, '')));
-    if (st.done) b.append(h('span.rcheck', {}, icon('check', '#fff6d0')));
-    if (!st.open) b.append(h('span.rlock', {}, icon('lock')));
-    b.addEventListener('click', () => {
-      if (!st.open) { app.audio.sfx('error'); app.haptic(20); return; }
-      app.audio.sfx('click');
-      openRegion(meta, r);
-    });
-    wrap.append(b);
-  }
-  body.append(wrap);
+  const last = DUNGEONS.length - 1;
   const nd = nextDungeon(save);
+  const n = nd ? DUNGEONS.indexOf(nd) : DUNGEONS.length;
+  const here = Math.min(n, last);
+  save.flags = save.flags || {};
+  // first sight of the map on a fresh chronicle: the road ink itself onto the page
+  let seen = save.flags.mapSeen;
+  if (seen == null) seen = n === 0 ? -1 : n;
+  const reveal = seen < n;
+  const { page, body } = meta.page({ kicker: 'Mappa Albrynis', title: 'The Pilgrim Road', nav: true, right: meta.purse(), cls: 'mappage' });
+
+  // ── the progress strip: how far you have come, and the black sun at the end
+  const pips = h('div.jpips');
+  DUNGEONS.forEach((d, i) => {
+    const st = i < n ? 'done' : i === n ? 'now' : 'ahead';
+    pips.append(h('span.jpip.' + st + (d.boss ? '.boss' : '') + (d.final ? '.final' : ''), { title: d.name }));
+  });
+  const strip = h('div.jstrip', {},
+    h('div.jchap', {}, n <= last ? h('span', {}, 'Chapter ', h('b', {}, ROMAN[n]), ' of XVIII') : h('span', {}, 'All ', h('b', {}, 'XVIII'), ' chapters written')),
+    pips);
+
+  // ── the leaf
+  const journey = h('div.journey');
+  const base = stateCanvas(reveal ? seen : n);
+  base.className = 'jcanvas';
+  journey.append(base);
+  let top = null;
+  if (reveal) { top = stateCanvas(n); top.className = 'jcanvas jtop'; top.style.webkitMaskImage = top.style.maskImage = 'radial-gradient(circle at 50% 50%, #000 0px, transparent 0px)'; journey.append(top); }
+  const sheen = h('div.jsheen');
+  journey.append(sheen);
+  goldSheen(n, sheen);
+  // the dark place smoulders, always
+  const dark = PLACES.eclipse_throne;
+  const smoke = h('div.jsmoke', { style: pct(dark.x, dark.y - 30) });
+  for (let i = 0; i < 6; i++) smoke.append(h('span', { style: { animationDelay: (i * 0.9) + 's', left: (i % 3 - 1) * 9 + 'px' } }));
+  journey.append(h('div.jeclipse', { style: pct(dark.x, dark.y - 30) }), smoke);
+  // a halo of gold about the place now before you
+  let halo = null;
+  if (n <= last) { const p = PLACES[DUNGEONS[n].id]; halo = h('div.jhalo' + (reveal ? '.wait' : ''), { style: pct(p.x, p.y - 4) }); journey.append(halo); }
+  // places to tap
+  DUNGEONS.forEach((d, i) => {
+    const p = PLACES[d.id], open = isUnlocked(save, d), known = i <= n || d.final;
+    const b = h('button.jplace' + (open ? '' : '.locked'), { type: 'button', style: pct(p.x, p.y - 4), 'aria-label': known ? d.name : 'An unwritten chapter' });
+    b.addEventListener('click', () => {
+      if (!open) {
+        app.audio.sfx('error'); app.haptic(20);
+        toast(page, d.final ? 'Here lieth the Dark. Its hour is not yet come.' : 'This page of the chronicle is not yet written.');
+        return;
+      }
+      app.audio.sfx('click');
+      meta.show('dungeon', { id: d.id });
+    });
+    journey.append(b);
+  });
+  // the pilgrim
+  const R = road();
+  const atPt = (k) => R.pts[Math.max(0, Math.min(R.pts.length - 1, k))];
+  const from = seen < 0 ? 12 : R.at[Math.min(seen, last)], to = R.at[here];
+  const pil = h('img.jpilgrim', { src: pilgrimURL(), alt: '' });
+  const pilAt = (k, bob = 0) => { const [x, y] = atPt(k); const s = pct(x + PIL_DX, y + PIL_DY + bob); pil.style.left = s.left; pil.style.top = s.top; };
+  pilAt(reveal ? from : to);
+  journey.append(pil);
+
+  const view = h('div.jview.scroll', {}, journey, h('div.jfoot', {}, purseRow(save)));
+  // a glimpse of what waits at the bottom of the world, until you scroll down to it
+  const glimpse = h('button.jglimpse', { type: 'button' }, h('span.jsun'), h('span', {}, n <= last ? `The Eclipse Throne · ${last - n === 0 ? 'the last chapter' : (last - n) + ' chapters ahead'}` : 'The Eclipse Throne · the sun restored'));
+  glimpse.addEventListener('click', () => { app.audio.sfx('page'); view.scrollTo({ top: view.scrollHeight, behavior: 'smooth' }); });
+  view.addEventListener('scroll', () => { glimpse.classList.toggle('gone', view.scrollTop + view.clientHeight > journey.offsetHeight * ((dark.y - 70) / MAP_H)); }, { passive: true });
+  body.append(strip, h('div.jframe', {}, view, glimpse));
+
   if (nd) {
     const reg = REGION_BY_ID[nd.region];
     body.append(h('div.nextcard', {},
@@ -65,36 +133,60 @@ export function mapScreen(meta) {
   } else {
     body.append(h('div.nextcard.done', {}, h('div.nextinfo', {}, h('div.nextname', {}, 'All eighteen chapters are written.'), h('div.small', {}, 'Return to any place to train and gather reagents.'))));
   }
-  body.append(purseRow(save));
-  return { el: page };
-}
 
-function openRegion(meta, r) {
-  const app = meta.app, save = app.save;
-  const list = h('div.dlist');
-  const content = h('div.region-sheet', {},
-    h('div.sheet-head', {}, roundelImg(r.element, 54), h('div', {}, h('div.kicker', {}, r.element == null ? 'The Deep' : `The ${elName(r.element)} Wellspring`), h('h2.rubric', {}, r.name))),
-    h('p.blurb', {}, r.blurb),
-    h('div.headrule', { html: ruleSVG() }),
-    list,
-  );
-  let sh;
-  for (const d of DUNGEONS.filter((x) => x.region === r.id)) {
-    const open = isUnlocked(save, d), done = save.cleared[d.id];
-    const row = h('button.drow' + (open ? '' : '.locked') + (done ? '.done' : ''), { type: 'button' },
-      h('span.tierseal', {}, ROMAN[d.tier - 1]),
-      h('span.dname', {}, d.name, d.boss ? h('span.bosstag', {}, d.final ? 'Final' : 'Boss') : null),
-      h('span.dstate', {}, done ? icon('check', '#2f6a2a') : open ? icon('back', '#a8231a') : icon('lock')),
-    );
-    row.addEventListener('click', () => {
-      if (!open) { app.audio.sfx('error'); return; }
-      app.audio.sfx('click');
-      sh.close();
-      meta.show('dungeon', { id: d.id });
-    });
-    list.append(row);
-  }
-  sh = sheet(meta.current.el, content);
+  const centreOn = (y, smooth) => {
+    const t = (y / MAP_H) * journey.offsetHeight - view.clientHeight * 0.45;
+    if (smooth) view.scrollTo({ top: t, behavior: 'smooth' }); else view.scrollTop = t;
+  };
+  let raf = 0, timers = [], alive = true;
+  const enter = () => {
+    if (!reveal) { centreOn(here <= last ? PLACES[DUNGEONS[here].id].y : dark.y); return; }
+    // ── the reveal: the pilgrim walks on, the fog parts, the ink spreads and the gold catches the light
+    const tgt = PLACES[DUNGEONS[here].id];
+    centreOn(atPt(from)[1]);
+    const t0 = performance.now() + 500, walk = Math.max(1200, Math.min(2600, (to - from) * 40)), spread = 1700;
+    const W = journey.offsetWidth, sc = W / MAP_W;
+    const cx = (tgt.x / MAP_W) * 100, cy = ((tgt.y - 4) / MAP_H) * 100;
+    let rang = false, inked = false;
+    const tick = (now) => {
+      if (!alive) return;
+      const t = now - t0;
+      if (t < 0) { raf = requestAnimationFrame(tick); return; }
+      // walking
+      const wt = Math.min(1, t / walk), e = wt < 0.5 ? 2 * wt * wt : 1 - Math.pow(-2 * wt + 2, 2) / 2;
+      const k = from + (to - from) * e;
+      pilAt(Math.round(k), wt < 1 ? -Math.abs(Math.sin(t / 110)) * 2.2 : 0);
+      pil.classList.toggle('walking', wt < 1);
+      if (wt < 1) { const y = atPt(Math.round(k))[1]; view.scrollTop += (((y / MAP_H) * journey.offsetHeight - view.clientHeight * 0.45) - view.scrollTop) * 0.08; }
+      // the new place inks itself in as the pilgrim nears it
+      const st = t - walk * 0.55;
+      if (st > 0) {
+        if (!inked) {
+          inked = true;
+          app.audio.sfx('reveal', { rarity: DUNGEONS[here].boss ? 4 : 3 });
+          app.haptic(15);
+          journey.append(h('div.jink', { style: pct(tgt.x, tgt.y - 4) }));
+          for (let i = 0; i < 9; i++) {
+            const a = (i / 9) * Math.PI * 2 + Math.random() * 0.5, r = 18 + Math.random() * 26;
+            journey.append(h('span.jglint', { style: { ...pct(tgt.x + Math.cos(a) * r, tgt.y - 4 + Math.sin(a) * r * 0.8), animationDelay: (0.25 + i * 0.09).toFixed(2) + 's' } }));
+          }
+        }
+        const s = Math.min(1, st / spread), r = (1 - Math.pow(1 - s, 3)) * 260 * sc, f = 30 + 50 * s;
+        top.style.webkitMaskImage = top.style.maskImage = s >= 1 ? 'none' : `radial-gradient(circle at ${cx}% ${cy}%, #000 ${r.toFixed(1)}px, transparent ${(r + f).toFixed(1)}px)`;
+        if (s >= 1 && wt >= 1) {
+          if (!rang) { rang = true; app.audio.sfx('bell'); halo?.classList.remove('wait'); save.flags.mapSeen = n; app.persist(); base.remove(); }
+          return;
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  };
+  const leave = () => {
+    alive = false; cancelAnimationFrame(raf); timers.forEach(clearTimeout);
+    if (reveal && save.flags.mapSeen !== n) { save.flags.mapSeen = n; app.persist(); }
+  };
+  return { el: page, enter, leave };
 }
 
 function dominantElement(d) {
@@ -128,6 +220,12 @@ export function dungeonScreen(meta, { id }) {
   );
   body.append(mini);
   body.append(illum(d.intro, d.tier));
+  // a tale already told can be heard again
+  if (STORY[d.id] && taleSeen(save, d.id, 'before')) {
+    const back = () => meta.show('dungeon', { id: d.id }, { back: true });
+    const hear = () => meta.show('scene', { id: d.id, part: 'before', replay: true, onDone: save.cleared[d.id] && STORY[d.id].after ? () => meta.show('scene', { id: d.id, part: 'after', replay: true, onDone: back }) : back });
+    body.append(button('Hear the Tale Again', hear, 'gilt small tale-again', app, 'page'));
+  }
   // counsel
   const dom = dominantElement(d);
   const good = strongAgainst(dom);

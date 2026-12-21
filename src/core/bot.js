@@ -4,7 +4,14 @@
 import { N, COLS, ROWS, GRACE, BLIGHT, GLOAM, EMPTY, dragNeighbors, swap, resolveBoard, findMatches } from './board.js';
 import { elementMult } from '../data/elements.js';
 
+// aim: [[combos, weight], ...] — a person settles for a number of matches they can see and
+// stops dragging once they have set it up; the bot samples that intention each turn.
+// smartTarget: picks the boss / weakest foe; otherwise hits whatever is first in line.
 export const PROFILES = {
+  // The player this game is balanced for: 3–4 combos a turn, slow finger, sloppy with skills.
+  beginner: { beam: 6, speed: 1.5, noise: 0.35, react: 1.2, skillSense: 0.35, skillRandom: 0.25, aim: [[2, 0.13], [3, 0.7], [4, 0.17]], smartTarget: false },
+  // A player a few hours in: 4–5 combos.
+  learner: { beam: 8, speed: 2.0, noise: 0.25, react: 0.9, skillSense: 0.7, skillRandom: 0.1, aim: [[3, 0.2], [4, 0.45], [5, 0.3], [6, 0.05]], smartTarget: true },
   novice: { beam: 2, speed: 1.6, noise: 0.6, react: 1.0, skillSense: 0.5 },
   average: { beam: 5, speed: 2.3, noise: 0.3, react: 0.7, skillSense: 0.85 },
   expert: { beam: 30, speed: 3.8, noise: 0.05, react: 0.35, skillSense: 1 },
@@ -74,6 +81,7 @@ export function planMove(battle, profile, rng) {
   const noisy = (s) => s * (1 + (rng() * 2 - 1) * P.noise);
 
   let best = { score: -1, path: null, combos: 0 };
+  const bestBy = P.aim ? new Map() : null;
   // seed: every start cell
   let beam = [];
   for (let s = 0; s < N; s++) {
@@ -93,12 +101,27 @@ export function planMove(battle, profile, rng) {
         const node = { b, pos: nb, prev: st.pos, path: st.path.concat(nb), score: sc, combos: r.combos };
         next.push(node);
         if (sc > best.score) best = node;
+        if (bestBy && r.combos) {
+          const o = bestBy.get(r.combos);
+          // shortest: the coach wants the simplest drag that makes the matches (and no doubling back)
+          if (P.shortest) { if (!st.path.includes(nb) && (!o || node.path.length < o.path.length || (node.path.length === o.path.length && sc > o.score))) bestBy.set(r.combos, node); }
+          else if (!o || sc > o.score) bestBy.set(r.combos, node);
+        }
       }
     }
     // keep top beamW, plus a few random explorers so the beam does not collapse
     next.sort((a, z) => z.score - a.score);
     beam = next.slice(0, beamW);
     for (let k = 0; k < Math.ceil(beamW / 4) && next.length > beamW; k++) beam.push(next[beamW + rng.int(next.length - beamW)]);
+  }
+  if (bestBy && bestBy.size) {
+    // settle for the intended number of matches (or the most the player could see below it)
+    let x = rng() * P.aim.reduce((a, [, w]) => a + w, 0), want = P.aim[0][0];
+    for (const [c, w] of P.aim) { x -= w; if (x < 0) { want = c; break; } }
+    let pick = null;
+    for (let c = want; c >= 1 && !pick; c--) pick = bestBy.get(c);
+    if (!pick) pick = bestBy.get(Math.min(...bestBy.keys()));
+    best = pick;
   }
   if (!best.path) {
     const s = rng.int(N);
@@ -138,6 +161,7 @@ export function chooseActives(battle, profile, rng) {
       }
       if (fx.t === 'board' || fx.t === 'shuffle') use = use || boss || battle.board.filter((k) => k === BLIGHT).length >= 4;
     }
+    if (!use && P.skillRandom && rng() < P.skillRandom) use = true;
     if (use) uses.push(i);
   });
   return uses;

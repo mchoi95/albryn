@@ -12,6 +12,8 @@ const upto = stage === 'fresh' ? 0 : stage === 'mid' ? 7 : 17;
 for (let i = 0; i < upto; i++) { grantRewards(save, DUNGEONS[i], rng); for (const id of DUNGEONS[i].floors.flat()) save.seen[id] = true; }
 if (stage !== 'fresh') { save.flags.prologue = true; save.items.sigil = 15; save.items.tome = 3; save.items.heart = 2; save.items.shard_ember = 7; }
 if (stage === 'late') { for (const id of ['ysolde', 'isolt']) recruit(save, id); save.heroes.caddoc.lv = 30; }
+if (q.get('mapseen') != null) save.flags.mapSeen = +q.get('mapseen');
+else if (stage !== 'fresh') save.flags.mapSeen = upto;
 const log = [];
 const audio = new Proxy(Audio, { get(t, k) { if (['music', 'sfx', 'duck', 'setIntensity'].includes(k)) return (...a) => log.push(k + ':' + a[0]); return t[k]; } });
 const app = {

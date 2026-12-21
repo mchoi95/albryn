@@ -11,6 +11,8 @@ import { runeSprite, glowSprite } from '../render/runes.js';
 import { sceneCanvas, AMBIENT } from '../render/scenes.js';
 import { makeCanvas, rgba, mix, shade, clamp, lerp, easeOutCubic, easeInCubic, easeOutBack, easeInOut } from '../render/util.js';
 import { BoardView } from './boardview.js';
+import { Coach } from './coach.js';
+import { defeatAdvice } from '../core/advice.js';
 import { Particles, Shake, textSprite, shatterCanvas, makeCracks, drawCracks, burst, glowPuff, shards, rnd } from './fx.js';
 
 const TAU = Math.PI * 2;
@@ -52,6 +54,7 @@ export class BattleScreen {
     this.stats = { maxCombo: 0 };
     this.destroyed = false;
     this.revives = 0;
+    this.coach = new Coach(this);
 
     root.innerHTML = '';
     this.canvas = document.createElement('canvas');
@@ -196,6 +199,7 @@ export class BattleScreen {
     this.P.update(dt);
     this.shake.update(dt);
     this.board.update(dt);
+    this.coach.update(dt);
     // timer during the drag runs on real time
     if (this.timer && this.timer.running) {
       this.timer.left -= realDt;
@@ -300,8 +304,10 @@ export class BattleScreen {
     const availW = this.colW - 10;
     const availH = this.groundY - this.zoneTop - this.topBarH;
     const boss = B.enemies.some((e) => e.boss);
-    let base = Math.min(availW / sizes.reduce((s, z) => s + z * 175, 0), availH / (Math.max(...sizes) * (boss ? 165 : 190)));
-    base = Math.min(base, boss ? 2.2 : 1.05);
+    // every monster is set in its own medallion (~190 units across); a boss bursts far out of its own
+    const estW = (e) => (e.boss ? 300 : 190), estH = (e) => (e.boss ? 250 : 196);
+    let base = Math.min(availW / B.enemies.reduce((a, e, i) => a + sizes[i] * estW(e), 0), availH / Math.max(...B.enemies.map((e, i) => sizes[i] * estH(e))));
+    base = Math.min(base, boss ? 1.9 : 1.05);
     this.enemyViews = B.enemies.map((e, i) => {
       const s = base * sizes[i];
       const bake = Math.min(3.2, s * this.dpr);
@@ -312,9 +318,19 @@ export class BattleScreen {
         element: e.element, phaseGlow: 0, enrage: 0, seed: rnd() * 100,
       };
     });
-    // fit: never let wide creatures (spiders, wings) spill off the window
-    const need = this.enemyViews.reduce((a, v) => a + Math.min(v.rig.bounds.w, 320) * v.s * 0.92, 0);
+    // fit: medallions side by side; a boss's wings and coils may break its frame but not the screen
+    const need = this.enemyViews.reduce((a, v) => a + this.medW(v) * v.s, 0);
     if (need > availW) for (const v of this.enemyViews) v.s *= availW / need;
+    for (const v of this.enemyViews) {
+      const fb = v.rig.fbounds || v.rig.bounds;
+      if (!v.e.boss) continue;
+      const fit = Math.min(2.2, (this.colW - 6) / fb.w, (this.groundY - this.zoneTop - this.topBarH * 0.6) / (v.rig.ground - fb.y));
+      if (n === 1 && v.rig.frame && fit > v.s * 1.08) {
+        // a lone boss is sized to fill the screen; bake it again at the true size so it stays sharp
+        v.s = fit;
+        v.rig = monsterRig(v.e.tpl, Math.round(Math.min(2.6, fit * this.dpr) * 4) / 4);
+      } else v.s = Math.min(v.s, fit);
+    }
     this.placeEnemies();
     // crack maps from a small snapshot of each monster
     for (const ev of this.enemyViews) {
@@ -329,7 +345,7 @@ export class BattleScreen {
   placeEnemies() {
     const n = this.enemyViews.length;
     if (!n) return;
-    const widths = this.enemyViews.map((v) => Math.min(v.rig.bounds.w, 320) * v.s * 0.92);
+    const widths = this.enemyViews.map((v) => this.medW(v) * v.s);
     const total = widths.reduce((a, b) => a + b, 0);
     const gap = Math.max(0, (this.colW - 10 - total) / (n + 1));
     let x = this.colX + 5 + gap;
@@ -337,9 +353,18 @@ export class BattleScreen {
       v.x = x + widths[i] / 2;
       x += widths[i] + gap;
       v.y = this.groundY;
-      if (v.e.boss && n === 1) v.y = this.groundY + 6;
+      if (v.e.boss && n === 1) {
+        // centre the boss's whole silhouette (it may spread further one way than the other)
+        const fb = v.rig.fbounds || v.rig.bounds;
+        v.x = this.colX + this.colW / 2 - (fb.x + fb.w / 2 - 100) * v.s;
+        v.x = clamp(v.x, this.colX + this.colW / 2 - 30, this.colX + this.colW / 2 + 30);
+        v.y = this.groundY + 6;
+      }
     });
   }
+
+  // the width of a monster's window: its medallion (or the creature itself, for unframed rigs)
+  medW(v) { const f = v.rig.frame; return f ? f.r * 2 + 26 : Math.min(v.rig.bounds.w, 320) * 0.92; }
 
   enemyAnchor(v) {
     // the creature's heart (core point) on screen
@@ -390,6 +415,7 @@ export class BattleScreen {
     this.audio.sfx('bell');
     await this.wait(0.35);
     for (const o of this.enemyViews) if (o !== v) o.alpha = 0;
+    if (v.rig.frame) await this.bossWindow(v);
     // the boss rises out of the dark, white-hot, then cools into glass
     v.flash = 1;
     this.audio.sfx('roar', { size: fin ? 1.6 : 1.1 });
@@ -397,18 +423,43 @@ export class BattleScreen {
     const a = this.enemyAnchor(v);
     glowPuff(this.P, a.x, a.y, v.rig.glow, 300 * v.s, 1.1, false, 1.5);
     for (let i = 0; i < 5; i++) this.P.add({ kind: 'ring', x: a.x, y: a.y, r0: 20, r1: 220 + i * 60, color: rgba(v.rig.glow, 0.6), width: 6, life: 0.7 + i * 0.15, add: true });
-    await this.tween(1.1, (k) => { v.intro = k; v.alpha = Math.min(1, k * 1.6); v.flash = 1 - k * 0.9; this.dark = 0.85 - k * 0.45; }, easeOutCubic);
+    if (v.rig.frame) {
+      // it bursts out of its window: glass flies from the broken rim, the body slams forward then settles
+      this.windowShards(v);
+      v.bodyA = 1;
+      await this.tween(1.1, (k) => { v.intro = k; v.lunge = 1 - k; v.flash = 1 - k * 0.9; this.dark = 0.85 - k * 0.45; }, easeOutCubic);
+      v.lunge = 0;
+    } else await this.tween(1.1, (k) => { v.intro = k; v.alpha = Math.min(1, k * 1.6); v.flash = 1 - k * 0.9; this.dark = 0.85 - k * 0.45; }, easeOutCubic);
     this.banner(v.e.name, { size: 32, font: 'UnifrakturMaguntia', weight: 400, dur: 2.6, y: 0.3, sub: v.e.tpl.title || '', red: true });
     await this.wait(1.4);
     for (const o of this.enemyViews) if (o !== v) await this.tween(0.25, (k) => { o.alpha = k; o.intro = k; });
     await this.tween(0.6, (k) => { this.dark = 0.4 * (1 - k) + 0.15 * k; });
   }
 
+  // boss intro, part one: an empty medallion glows out of the dark, its rim already cracking
+  async bossWindow(v) {
+    v.alpha = 1; v.intro = 1; v.bodyA = 0; v.frameA = 0;
+    await this.tween(0.7, (k) => { v.frameA = k; }, easeOutCubic);
+    for (let i = 0; i < 3; i++) { v.shakeX = (i % 2 ? -1 : 1) * 4; this.shake.kick(3); await this.wait(0.12); }
+    v.shakeX = 0;
+  }
+  windowShards(v) {
+    const f = v.rig.frame;
+    const cx = v.x + (f.cx - 100) * v.s, cy = v.y + (f.cy - v.rig.ground) * v.s;
+    for (const [a0, a1] of f.gaps || []) {
+      const am = (a0 + a1) / 2, px = cx + Math.cos(am) * f.r * v.s, py = cy + Math.sin(am) * f.r * v.s;
+      shards(this.P, px, py, v.element, 40, { n: 6, speed: 420 });
+      burst(this.P, px, py, v.rig.glow, { n: 10, speed: 360, size: 3 });
+    }
+  }
+
   beginTurn() {
     this.state = 'idle';
     this.speed = 1;
     this.combo = 0;
+    if (this.battle.ensurePlayable().length) this.reconcileBoard(); // never deal an unplayable hand
     this.maybeTutorial();
+    this.coach.turnStart();
   }
 
   // ───────── input ─────────
@@ -431,6 +482,7 @@ export class BattleScreen {
         this.audio.sfx('pick');
         this.app.haptic(8);
         this.hideHint();
+        this.coach.dragStart();
         return;
       }
       // hero portraits
@@ -439,7 +491,7 @@ export class BattleScreen {
       // enemies: tap to target
       for (const v of this.enemyViews) {
         if (v.e.dead) continue;
-        const w = Math.min(v.rig.bounds.w, 230) * v.s / 2, top = this.enemyTop(v);
+        const w = Math.min(this.medW(v), 230) * v.s / 2, top = this.enemyTop(v);
         if (Math.abs(p.x - v.x) < w && p.y > top && p.y < v.y + 30) {
           this.battle.target = this.battle.target === v.e.idx ? -1 : v.e.idx;
           this.audio.sfx('click');
@@ -504,7 +556,7 @@ export class BattleScreen {
       }
       for (const g of groups) for (const i of g.cells) { bd[i] = EMPTY; this.board.tokens[i] = null; }
       await this.wait(0.08);
-      const grav = applyGravity(bd, B.rng, B.weights, true);
+      const grav = applyGravity(bd, B.rng, B.skyWeights()(bd), true);
       const T = this.board.tokens.slice();
       const next = T.slice();
       for (const m of grav.moves) next[m.from] = null;
@@ -519,6 +571,7 @@ export class BattleScreen {
       await this.wait(0.06);
     }
     this.combo = combo;
+    this.coach.turnEnd(combo);
     this.stats.maxCombo = Math.max(this.stats.maxCombo, combo);
     if (combo >= 7) await this.erupt(combo);
     else if (combo >= 4) { const w = COMBO_WORDS.find(([n]) => combo >= n); if (w) this.banner(w[1], { size: 26, dur: 1.1, y: 0.5, font: 'Cinzel Decorative' }); }
@@ -716,6 +769,7 @@ export class BattleScreen {
       burst(this.P, a.x, a.y, v.rig.glow, { n: boss ? 60 : 24, speed: boss ? 700 : 420, size: 3.5 });
       this.P.add({ kind: 'ring', x: a.x, y: a.y, r0: 10, r1: 260 * v.s, color: rgba(v.rig.glow, 0.8), width: 8, life: 0.6, add: true });
       v.gone = true;
+      if (v.rig.frame) { v.frameA = 1; this.tween(boss ? 1.6 : 0.9, (k) => { v.frameA = 1 - k; }, easeInCubic); }
       if (boss) { this.flash = { a: 0.8, color: '#ffffff' }; this.shake.kick(18); }
       else this.shake.kick(5);
     };
@@ -780,6 +834,7 @@ export class BattleScreen {
           await this.healFx(e.amount);
           break;
         case 'shieldEnd': break;
+        case 'steadfast': this.banner('Steadfast!', { size: 26, dur: 1.4, y: 0.42, sub: 'Your company will not fall to a single blow.' }); await this.wait(0.5); break;
         case 'defeat': break;
       }
     }
@@ -788,7 +843,10 @@ export class BattleScreen {
 
   async enemyBlow(v, e) {
     this.audio.sfx('enemyAttack', { heavy: e.heavy });
-    await this.tween(e.hits > 1 ? 0.12 : 0.2, (k) => { v.lunge = k; }, easeInCubic);
+    // draw back (coil, rear) before striking out of the window
+    if (v.rig.frame && !e.hitIdx) await this.tween(e.heavy ? 0.32 : 0.22, (k) => { v.lunge = -k; }, easeOutCubic);
+    const l0 = v.lunge;
+    await this.tween(e.hits > 1 ? 0.12 : 0.18, (k) => { v.lunge = l0 + (1 - l0) * k; }, easeInCubic);
     this.shake.kick(e.heavy ? 14 : 8);
     this.hurt = Math.min(1, this.hurt + (e.heavy ? 0.9 : 0.6));
     this.audio.sfx('hurt');
@@ -1024,7 +1082,9 @@ export class BattleScreen {
     const can = (this.app.save.items.sigil || 0) >= cost;
     const box = document.createElement('div');
     box.className = 'bt-dialog';
+    const tips = defeatAdvice(this.battle).map((t) => `<div class="bt-dlg-tip">${t}</div>`).join('');
     box.innerHTML = `<div class="bt-dlg-t">The Light Gutters</div><div class="bt-dlg-d">Your company has fallen on floor ${this.battle.floor + 1}. Spend ${cost} Sigils of the Wellsprings to rekindle them where they lie?</div>
+      <div class="bt-dlg-tips"><div class="bt-dlg-tiph">Counsel for the next attempt</div>${tips}</div>
       <div class="bt-dlg-s">Sigils: ${this.app.save.items.sigil || 0}</div>
       <div class="bt-card-btns">${can ? '<button class="bt-btn bt-unleash" data-a="revive">Rekindle</button>' : ''}<button class="bt-btn" data-a="flee">Retreat</button></div>`;
     this.overlay.appendChild(box);
@@ -1059,10 +1119,17 @@ export class BattleScreen {
     const box = document.createElement('div');
     box.className = 'bt-dialog';
     box.innerHTML = `<div class="bt-dlg-t">${this.dungeon.name}</div><div class="bt-dlg-d">Floor ${this.battle.floor + 1} of ${this.dungeon.floors.length}</div>
-      <div class="bt-card-btns"><button class="bt-btn bt-unleash" data-a="resume">Resume</button><button class="bt-btn" data-a="flee">Retreat</button></div>`;
+      <div class="bt-card-btns"><button class="bt-btn bt-unleash" data-a="resume">Resume</button><button class="bt-btn" data-a="flee">Retreat</button></div>
+      <div class="bt-card-btns"><button class="bt-btn bt-coach-t" data-a="coach">Squire’s Counsel: ${this.app.save.settings.coach !== false ? 'On' : 'Off'}</button></div>`;
     this.overlay.appendChild(box);
     box.querySelectorAll('button').forEach((b) => (b.onclick = () => {
       this.audio.sfx('click');
+      if (b.dataset.a === 'coach') {
+        const st = this.app.save.settings; st.coach = st.coach === false; this.app.persist();
+        b.textContent = `Squire’s Counsel: ${st.coach ? 'On' : 'Off'}`;
+        if (!st.coach) { this.coach.ghost = null; this.coach.hide(); }
+        return;
+      }
       box.remove();
       if (b.dataset.a === 'resume') this.state = 'idle';
       else this.finish({ win: false, retreat: true });
@@ -1137,6 +1204,7 @@ export class BattleScreen {
     ctx.drawImage(this.panel.canvas, 0, this.panel.top, W, H - this.panel.top);
     this.drawParty(ctx);
     this.board.draw(ctx, this.time);
+    this.coach.draw(ctx);
     if (this.board.veil > 0.02 && !this.board.held) {
       ctx.globalAlpha = this.board.veil * 0.25; ctx.fillStyle = '#1a0f2a'; ctx.fillRect(this.board.x, this.board.y, this.board.w, this.board.h); ctx.globalAlpha = 1;
     }
@@ -1175,13 +1243,19 @@ export class BattleScreen {
   drawEnemies(ctx) {
     const t = this.time;
     for (const v of this.enemyViews) {
-      if (v.gone || v.alpha <= 0) continue;
+      if (v.alpha <= 0) continue;
+      const framed = !!v.rig.frame;
+      if (v.gone) {
+        // the creature has shattered out of its window; the empty medallion dims away
+        if (framed && v.frameA > 0.01) drawRig(ctx, v.rig, v.x, v.y, v.s, { t: t + v.seed, alpha: v.alpha, bodyAlpha: 0, frameAlpha: v.frameA });
+        continue;
+      }
       const intro = v.intro;
-      const sc = v.s * (v.e.boss ? 1.12 - 0.12 * easeOutCubic(intro) : 0.9 + 0.1 * intro);
-      const x = v.x + (v.shakeX || 0) + v.flinch * 7 * Math.sin(v.flinch * 20);
-      const y = v.y + (1 - intro) * 30 + v.lunge * 26;
-      // ground shadow
-      if (!v.rig.floating) {
+      const sc = v.s * (v.e.boss ? (framed ? 1 : 1.12 - 0.12 * easeOutCubic(intro)) : 0.9 + 0.1 * intro);
+      const x = v.x + (v.shakeX || 0) + v.flinch * (framed ? 3 : 7) * Math.sin(v.flinch * 20);
+      const y = v.y + (1 - intro) * (framed ? (v.e.boss ? 0 : 12) : 30) + (framed ? Math.max(0, v.lunge) * 8 : v.lunge * 26);
+      // ground shadow (a monster set in a window casts none)
+      if (!v.rig.floating && !framed) {
         ctx.globalAlpha = 0.5 * v.alpha;
         ctx.fillStyle = '#000';
         ctx.beginPath(); ctx.ellipse(x, y + 2, Math.min(v.rig.bounds.w, 200) * sc * 0.36, 9 * sc, 0, 0, TAU); ctx.fill();
@@ -1193,7 +1267,7 @@ export class BattleScreen {
         const col = ELEMENTS[v.element].glass.glow;
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = v.alpha * (0.22 + 0.08 * Math.sin(t * 2) + v.phaseGlow * 0.4);
-        const r = 220 * sc;
+        const r = (framed ? this.medW(v) * 0.7 : 220) * sc;
         ctx.drawImage(glowSprite(col, 128), a.x - r, a.y - r, r * 2, r * 2);
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
@@ -1207,7 +1281,9 @@ export class BattleScreen {
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
       }
-      drawRig(ctx, v.rig, x, y, sc, { t: t + v.seed, flash: Math.min(1, v.flash), alpha: v.alpha, lunge: v.lunge, squash: v.flinch * 0.04 });
+      // recoil: knocked back within (and out of) its window; the medallion stays put and dims in death
+      const recoil = framed ? Math.sin(Math.min(1, v.flinch) * Math.PI * 0.5) : 0;
+      drawRig(ctx, v.rig, x, y, sc, { t: t + v.seed, flash: Math.min(1, v.flash), alpha: v.alpha, lunge: v.lunge, recoil, squash: framed ? 0 : v.flinch * 0.04, bodyAlpha: v.bodyA ?? 1, frameAlpha: v.frameA ?? 1 });
       // cracks accumulate with the wounds
       const lost = 1 - v.hpTrail / v.maxHp;
       if (lost > 0.02 && v.cracks.length) {
@@ -1221,9 +1297,9 @@ export class BattleScreen {
       }
       // ward: a ring of runic light
       if (v.wardA > 0.02) {
-        const r = Math.min(v.rig.bounds.w, 200) * sc * 0.55;
+        const r = (framed ? this.medW(v) * 0.5 : Math.min(v.rig.bounds.w, 200) * 0.55) * sc;
         ctx.save();
-        ctx.translate(a.x, a.y);
+        if (framed) ctx.translate(x + (v.rig.frame.cx - 100) * sc, y + (v.rig.frame.cy - v.rig.ground) * sc); else ctx.translate(a.x, a.y);
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = v.wardA * (0.6 + 0.2 * Math.sin(t * 4));
         const wc = v.e.elemWard ? ELEMENTS[v.e.elemWard.elem].glass.glow : '#dfe8ff';
@@ -1266,7 +1342,7 @@ export class BattleScreen {
       if (v.gone || v.alpha < 0.05) continue;
       ctx.globalAlpha = v.alpha;
       const boss = v.e.boss && soloBoss;
-      const bw = boss ? this.colW - 40 : clamp(Math.min(v.rig.bounds.w, 200) * v.s * 0.8, 70, 130);
+      const bw = boss ? this.colW - 40 : clamp(this.medW(v) * v.s * 0.72, 64, 130);
       const bx = boss ? this.colX + 20 : v.x - bw / 2;
       const by = boss ? this.safeTop + this.topBarH + 14 : v.y + 12;
       const bh = boss ? 10 : 7;
@@ -1307,7 +1383,7 @@ export class BattleScreen {
       // target reticle
       if (B.target === v.e.idx && !v.e.dead) {
         const a = this.enemyAnchor(v);
-        const r = Math.min(v.rig.bounds.w, 160) * v.s * 0.32;
+        const r = Math.min(this.medW(v), 160) * v.s * 0.36;
         ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(this.time * 0.8);
         ctx.strokeStyle = 'rgba(255,220,120,0.9)'; ctx.lineWidth = 2;
         for (let k = 0; k < 4; k++) { ctx.rotate(TAU / 4); ctx.beginPath(); ctx.arc(0, 0, r, -0.4, 0.4); ctx.stroke(); ctx.beginPath(); ctx.moveTo(r + 4, 0); ctx.lineTo(r + 12, 0); ctx.stroke(); }
@@ -1591,7 +1667,7 @@ function injectCss() {
 .bt-dlg-t{font-family:"UnifrakturMaguntia",serif;font-size:28px;color:#7a1a10;margin-bottom:6px}
 .bt-dlg-d{font-size:16px;line-height:1.35}
 .bt-dlg-s{font-family:"Cinzel",serif;font-size:12px;margin-top:6px;color:#6a4418}
-.bt-hint{position:absolute;left:50%;transform:translateX(-50%);width:min(340px,88vw);box-sizing:border-box;padding:10px 14px;font-size:15px;line-height:1.3;text-align:center;
+.bt-hint{position:absolute;left:0;right:0;margin:0 auto;width:min(340px,calc(100% - 24px));overflow-wrap:break-word;box-sizing:border-box;padding:10px 14px;font-size:15px;line-height:1.3;text-align:center;
   color:#f4e6c4;background:rgba(20,12,8,.88);border:1px solid #c8a050;border-radius:8px;pointer-events:none;animation:btIn .3s ease-out}
 `;
   document.head.appendChild(s);

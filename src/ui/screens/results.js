@@ -7,6 +7,8 @@ import { strongAgainst } from '../../data/elements.js';
 import { EPILOGUE, CREDITS } from '../lore.js';
 import { shortName } from './heroes.js';
 import { motes } from '../fx.js';
+import { monsterImg } from '../kit.js';
+import { STORY } from '../../data/story.js';
 
 const TIPS = [
   'Every match adds to the combo, and every combo multiplies all your blows. Six small matches beat one great one.',
@@ -17,7 +19,7 @@ const TIPS = [
   'A Tome of Deeds read before a hard chapter is worth three battles of grinding.',
 ];
 
-export function resultsScreen(meta, { dungeon, result, rewards }) {
+export function resultsScreen(meta, { dungeon, result, rewards, told }) {
   const app = meta.app, save = app.save;
   const win = !!result?.win;
   if (win) app.audio.music('victory', { fade: 0.3 }); else app.audio.music('defeat', { fade: 0.6 });
@@ -66,13 +68,19 @@ export function resultsScreen(meta, { dungeon, result, rewards }) {
       ));
       later(1200, () => app.audio.sfx('reveal', { rarity: hd.rarity }));
     }
-    if (dungeon.outro) body.append(h('div.headrule', { html: ruleSVG() }), illum(dungeon.outro, dungeon.tier + 1));
+    if (dungeon.outro && !told) body.append(h('div.headrule', { html: ruleSVG() }), illum(dungeon.outro, dungeon.tier + 1));
   } else {
     // counsel for the next attempt
     const els = dungeon.floors.flat().map((m) => MONSTERS[m].element);
     const cnt = [0, 0, 0, 0, 0]; els.forEach((e) => cnt[e]++);
     const dom = cnt.indexOf(Math.max(...cnt));
     body.append(h('div.headrule', { html: ruleSVG() }));
+    // the foe's last word over a fallen company
+    const taunt = !result?.retreat && STORY[dungeon.id]?.defeat;
+    if (taunt) {
+      const m = MONSTERS[taunt.who];
+      body.append(h('div.taunt', {}, monsterImg(taunt.who, 64, 'mon'), h('div', {}, h('q', {}, taunt.text), h('span.tname', {}, '— ' + m.name))));
+    }
     body.append(illum(result?.retreat ? 'The company falls back to the road to bind its wounds. No shame is written of it: the wise captain chooses the hour of battle.' : 'The company is driven from the field, but Brother Anselm does not write the word “ended.” He dips his quill, and waits for you to try again.', 2));
     body.append(h('div.counsel', {}, h('span.label', {}, 'Counsel:'), h('span', {}, `These foes are mostly ${elName(dom)}. Bring`), ...strongAgainst(dom).map((e) => shieldImg(e, 20)), h('span', {}, strongAgainst(dom).map(elName).join(' or ') + '.')));
     body.append(h('p.tip', {}, h('b', {}, 'From the margins: '), TIPS[(save.stats.battles || 0) % TIPS.length]));

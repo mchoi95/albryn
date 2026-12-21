@@ -158,6 +158,7 @@ export function applyGravity(b, rng, weights = DEFAULT_WEIGHTS, skyfall = true) 
 
 // Fully resolve a board: repeat match -> clear -> gravity until stable.
 // Returns {waves:[{groups, moves, spawns}], groups:[all groups]}.
+// weights may be a function of the board (fair skyfall), evaluated before each wave falls.
 export function resolveBoard(b, rng, weights = DEFAULT_WEIGHTS, skyfall = true, maxWaves = 30) {
   const waves = [];
   const all = [];
@@ -165,7 +166,7 @@ export function resolveBoard(b, rng, weights = DEFAULT_WEIGHTS, skyfall = true, 
     const groups = findMatches(b);
     if (!groups.length) break;
     for (const g of groups) for (const i of g.cells) b[i] = EMPTY;
-    const grav = applyGravity(b, rng, weights, skyfall);
+    const grav = applyGravity(b, rng, typeof weights === 'function' ? weights(b) : weights, skyfall);
     waves.push({ groups, moves: grav.moves, spawns: grav.spawns });
     all.push(...groups);
     if (!skyfall) {
@@ -198,4 +199,72 @@ export function countKinds(b) {
   const n = new Array(RUNE_KINDS).fill(0);
   for (let i = 0; i < N; i++) if (b[i] >= 0) n[b[i]]++;
   return n;
+}
+
+// ───────── fairness ─────────
+// Skyfall that quietly evens out the board: colours that are running short fall a little more
+// often and colours that have piled up a little less, and the company's own colours are never
+// starved. The board still feels random; it just stops dealing hands that cannot be played.
+export function fairWeights(b, base = DEFAULT_WEIGHTS, favour = []) {
+  const n = new Array(RUNE_KINDS).fill(0);
+  for (let i = 0; i < N; i++) if (b[i] >= 0) n[b[i]]++;
+  const w = base.slice();
+  for (let k = 0; k < GRACE + 1; k++) {
+    if (!w[k]) continue;
+    const want = favour.includes(k) ? 5 : 4;
+    if (n[k] < want) w[k] *= 1 + 0.55 * (want - n[k]);
+    else if (n[k] >= 8) w[k] *= Math.max(0.35, 1 - 0.18 * (n[k] - 7));
+  }
+  return w;
+}
+
+// How many separate matches the runes on the board could make at most (ignoring geometry).
+export function boardPotential(b, kinds = [EMBER, TIDE, THORN, RADIANCE, GLOAM, GRACE]) {
+  const n = countKinds(b);
+  let p = 0;
+  for (const k of kinds) p += Math.floor(n[k] / 3);
+  return p;
+}
+
+function makesRun(b, i, k) {
+  const r = rowOf(i), c = colOf(i);
+  const at = (rr, cc) => (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS ? b[idx(rr, cc)] : -9);
+  for (const [dr, dc] of [[0, 1], [1, 0]]) {
+    let len = 1;
+    for (let s = 1; at(r + dr * s, c + dc * s) === k; s++) len++;
+    for (let s = 1; at(r - dr * s, c - dc * s) === k; s++) len++;
+    if (len >= 3) return true;
+  }
+  return false;
+}
+
+// Guarantee a playable hand: at least `minPotential` possible matches, and at least `minFavour`
+// runes of each favoured colour (the heroes' elements). Recolours a few runes from the most
+// plentiful colours, never creating a ready-made match and never touching Blight.
+// Returns the cells it changed (usually none).
+export function ensurePlayable(b, rng, favour = [], { minPotential = 6, minFavour = 3, kinds = [EMBER, TIDE, THORN, RADIANCE, GLOAM, GRACE] } = {}) {
+  const changed = [];
+  for (let guard = 0; guard < 24; guard++) {
+    const n = countKinds(b);
+    let need = -1;
+    for (const k of favour) if (kinds.includes(k) && n[k] < minFavour) { need = k; break; }
+    if (need < 0 && boardPotential(b, kinds) < minPotential) {
+      // the colour closest to completing another triple
+      let bestK = -1, bestR = -1;
+      for (const k of kinds) { const r = n[k] % 3; if (r > bestR || (r === bestR && favour.includes(k))) { bestR = r; bestK = k; } }
+      need = bestK;
+    }
+    if (need < 0) break;
+    // take from the colour with the most spare runes beyond a multiple of three
+    let from = -1, spare = -1;
+    for (const k of kinds) { if (k === need) continue; const sp = n[k] % 3 + (n[k] > 6 ? 3 : 0); if (n[k] > (favour.includes(k) ? minFavour : 0) && sp > spare) { spare = sp; from = k; } }
+    if (from < 0) break;
+    const cells = [];
+    for (let i = 0; i < N; i++) if (b[i] === from && !makesRun(b, i, need)) cells.push(i);
+    if (!cells.length) break;
+    const i = cells[Math.floor(rng() * cells.length)];
+    b[i] = need;
+    if (!changed.includes(i)) changed.push(i);
+  }
+  return changed;
 }

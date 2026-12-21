@@ -307,7 +307,7 @@ export class BoardView {
 
 let _veil = null;
 function veilSprite(px) {
-  if (_veil && _veil.width === Math.round(px * 1.12)) return _veil;
+  if (_veil && _veil._px === px) return _veil; // cache by size (makeCanvas rounds up, so compare the key, not the width)
   const c = makeCanvas(px * 1.12, px * 1.12);
   const x = c.getContext('2d');
   const r = px * 0.47, cx = c.width / 2, cy = c.height / 2;
@@ -321,6 +321,7 @@ function veilSprite(px) {
   x.fillStyle = 'rgba(230,220,255,0.6)';
   x.font = `700 ${px * 0.42}px "Cinzel"`; x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillText('?', cx, cy + px * 0.02);
+  c._px = px;
   _veil = c;
   return c;
 }

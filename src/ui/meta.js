@@ -9,12 +9,13 @@ import { heroesScreen } from './screens/heroes.js';
 import { chapelScreen } from './screens/chapel.js';
 import { codexScreen, settingsScreen } from './screens/codex.js';
 import { resultsScreen, epilogueScreen } from './screens/results.js';
-import { mapCanvas } from './mapart.js';
+import { sceneScreen } from './screens/scene.js';
+import { journeyBase } from './mapart.js';
 
 const SCREENS = {
   title: titleScreen, prologue: prologueScreen, map: mapScreen, dungeon: dungeonScreen, party: partyScreen,
   heroes: heroesScreen, chapel: chapelScreen, codex: codexScreen, settings: settingsScreen,
-  results: resultsScreen, epilogue: epilogueScreen,
+  results: resultsScreen, epilogue: epilogueScreen, scene: sceneScreen,
 };
 const MUSIC = { title: 'title', prologue: 'title', map: 'map', dungeon: 'map', party: 'map', heroes: 'map', codex: 'map', settings: 'map', chapel: 'chapel', epilogue: 'title' };
 const NAV = [['map', 'map', 'Map'], ['party', 'party', 'Party'], ['heroes', 'heroes', 'Heroes'], ['chapel', 'chapel', 'Chapel'], ['codex', 'codex', 'Codex']];
@@ -144,7 +145,7 @@ export class Meta {
   // Paint the expensive art for the next screens in the background
   warm() {
     const s = this.app.save;
-    defer(() => mapCanvas(360, 470, DPR));
+    defer(() => journeyBase(DPR));
     for (const id of s.party) { precacheBust(id, s.heroes[id]?.evolved, 64); }
     for (const id of Object.keys(s.heroes)) precacheBust(id, s.heroes[id].evolved, 56);
   }

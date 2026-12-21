@@ -1,11 +1,38 @@
 // Battle model. Pure logic: every action returns a list of events that the renderer animates.
-import { COLS, ROWS, N, EMBER, TIDE, THORN, RADIANCE, GLOAM, GRACE, BLIGHT, EMPTY, createBoard, DEFAULT_WEIGHTS } from './board.js';
+import { COLS, ROWS, N, EMBER, TIDE, THORN, RADIANCE, GLOAM, GRACE, BLIGHT, EMPTY, createBoard, DEFAULT_WEIGHTS, fairWeights, ensurePlayable } from './board.js';
 import { elementMult } from '../data/elements.js';
 import { HERO_BY_ID, heroStats } from '../data/heroes.js';
 import { MONSTERS } from '../data/monsters.js';
 import { TUNING } from '../data/tuning.js';
 
 export const BASE_MOVE_TIME = 6;
+// The early road is gentler: more time to move, softer blows, and a company that started a round
+// in good health cannot be wiped out by it ("Steadfast"). See FAIR for the exact numbers.
+export const FAIR = {
+  timeBonus: (tier) => Math.max(0, 7 - tier) * 0.5,        // 9s on the first road, 6s from stage 7
+  // most one enemy action can take, as a share of the company's max HP. Any blow that was not
+  // telegraphed (no countdown at 1 showing a heavy attack) is held to `hitCap` — never above 45%.
+  hitCap: (tier, boss) => tier <= 3 ? (boss ? 0.26 : 0.16) : tier <= 6 ? (boss ? 0.32 : 0.2) : tier <= 9 ? (boss ? 0.4 : 0.3) : tier <= 12 ? (boss ? 0.42 : 0.34) : (boss ? 0.45 : 0.38),
+  // a heavy blow announced by a countdown at 1 (and the Squire's warning) may hit harder — a heal saves you
+  teleCap: (tier, boss) => tier <= 3 ? 0.26 : tier <= 6 ? (boss ? 0.36 : 0.3) : tier <= 9 ? (boss ? 0.5 : 0.42) : tier <= 12 ? (boss ? 0.55 : 0.46) : (boss ? 0.62 : 0.5),
+  // most one whole enemy turn can take: two ordinary turns can never wipe a healthy company early
+  roundCap: (tier) => tier <= 3 ? 0.24 : tier <= 6 ? 0.3 : tier <= 9 ? 0.5 : tier <= 12 ? 0.58 : 0.66,
+  // elemental guard: foes strike heroes of the element they beat harder (and resisted ones softer).
+  // Off on the first roads, gentle from the coast, strong later — so choosing the team matters more as you go.
+  elemDef: (tier) => tier <= 3 ? 0 : tier <= 6 ? 0.3 : tier <= 9 ? 0.5 : 0.65,
+  // a company above this share of HP when the enemy turn starts survives it ("Steadfast")
+  steadfastFrom: (tier) => tier <= 6 ? 0.4 : 0.9,
+  // Grace (Heart) runes heal more on the early roads, and every Heart match heals at least a floor
+  healMult: (tier) => tier <= 3 ? 2 : tier <= 6 ? 1.6 : tier <= 9 ? 1.3 : 1.15,
+  healFloor: (tier) => tier <= 6 ? 0.1 : tier <= 9 ? 0.08 : 0.07,   // a Heart match always matters, even late
+};
+
+// How hard a foe of element `el` bites a hero of element `h`. A hero who beats the foe's element is
+// never bitten harder by it (Radiance and Gloam beat each other: the counter stands firm, it isn't a trade).
+export function guardMult(el, h) {
+  const m = elementMult(el, h);
+  return elementMult(h, el) > 1 ? Math.min(1, m) : m;
+}
 
 // Monster scaling by dungeon tier. Tuned by the balance simulator.
 export const SCALE = {
@@ -56,18 +83,25 @@ export class Battle {
     this.enemies = [];
     this.board = createBoard(rng);
     this.weights = DEFAULT_WEIGHTS.slice();
+    ensurePlayable(this.board, rng, this.partyKinds());
     this.buffs = { shield: null, time: null, boosts: [] };
     this.debuffs = { haste: null, veil: 0 };
     this.turn = 0;
     this.target = -1;
     this.over = null; // 'win' | 'lose'
-    this.stats = { turns: 0, combos: [], maxCombo: 0, dmgDealt: 0, dmgTaken: 0, actives: 0, minHp: 1 };
+    this.stats = { turns: 0, combos: [], maxCombo: 0, dmgDealt: 0, dmgTaken: 0, actives: 0, minHp: 1, grace: 0, rounds: 0, maxHit: 0, maxRound: 0, idleReady: new Array(this.heroes.length).fill(0), lastBlow: null, steadfast: 0 };
   }
+
+  partyKinds() { return [...new Set(this.heroes.map((h) => h.element))]; }
+  // Skyfall weights for the board as it is now (see board.fairWeights).
+  skyWeights() { return (b) => fairWeights(b, this.weights, this.partyKinds()); }
+  // Start of a player turn: make sure the hand is playable. Returns the cells that changed.
+  ensurePlayable() { return ensurePlayable(this.board, this.rng, this.partyKinds(), { minPotential: 5 }); }
 
   get totalRcv() { return this.heroes.reduce((s, h) => s + h.rcv, 0); }
 
   moveTime() {
-    let t = BASE_MOVE_TIME + (this.leader.time || 0);
+    let t = BASE_MOVE_TIME + FAIR.timeBonus(this.tier) + (this.leader.time || 0);
     if (this.buffs.time) t += this.buffs.time.secs;
     if (this.debuffs.haste) t -= this.debuffs.haste.secs;
     return Math.max(1.5, t);
@@ -96,6 +130,7 @@ export class Battle {
         ev.push(...this.enemyAct(e, e.tpl.ai.preempt));
       }
     }
+    this.markTelegraphs();
     return ev;
   }
 
@@ -109,6 +144,8 @@ export class Battle {
     this.stats.turns++;
     const scoring = groups.filter((g) => g.kind !== BLIGHT);
     const combos = scoring.length;
+    this.heroes.forEach((h, i) => { if (this.canUseActive(i)) this.stats.idleReady[i]++; });
+    this.stats.grace += scoring.filter((g) => g.kind === GRACE).length;
     this._combosThisTurn = combos;
     this.stats.combos.push(combos);
     this.stats.maxCombo = Math.max(this.stats.maxCombo, combos);
@@ -121,7 +158,7 @@ export class Battle {
 
     // heal from Grace
     let heal = 0;
-    for (const g of scoring) if (g.kind === GRACE) heal += this.totalRcv * (1 + 0.25 * (g.count - 3));
+    for (const g of scoring) if (g.kind === GRACE) heal += Math.max(this.totalRcv * FAIR.healMult(this.tier), this.maxHp * FAIR.healFloor(this.tier)) * (1 + 0.25 * (g.count - 3));
     heal *= comboMult;
 
     // hits, in the order the groups cleared
@@ -245,10 +282,40 @@ export class Battle {
     return [{ t: 'floorClear', floor: this.floor }];
   }
 
+  // What a foe will do when its countdown runs out (for telegraphs). Heavy = a big blow worth healing for.
+  nextAction(e) {
+    const pct = e.hp / e.maxHp, trs = e.tpl.ai.triggers || [];
+    for (let i = 0; i < trs.length; i++) if (!e.used.has(i) && pct <= trs[i].hpBelow) return trs[i].act;
+    const cyc = e.tpl.ai.cycle;
+    return cyc[e.cycleIdx % cyc.length];
+  }
+  // the countdown-at-1 actions the player can see coming this turn (refreshed after each enemy phase)
+  markTelegraphs() {
+    for (const e of this.enemies) e.tele = !e.dead && e.cdLeft === 1 ? this.nextAction(e) : null;
+  }
+  // a telegraphed heavy blow that may exceed the untelegraphed cap: the Squire always warns of these
+  bigBlow(e) {
+    const a = e.tele;
+    if (!a || !this.isHeavy(a) || a.t === 'gravity') return 0;
+    const raw = this.enemyDamage(e, a.mult || 1) * (a.hits || 1);
+    return Math.min(raw, FAIR.teleCap(this.tier, e.boss) * this.maxHp) / this.maxHp;
+  }
+  isHeavy(act) {
+    if (!act) return false;
+    if (act.t === 'gravity') return true;
+    const m = (act.mult || 0) * (act.hits || 1);
+    return m >= 1.3;
+  }
+
   // ───────── enemy phase ─────────
   enemyPhase() {
     const ev = [];
     if (this.over) return ev;
+    this._stead = this.hpNow >= FAIR.steadfastFrom(this.tier) * this.maxHp;
+    this._steadUsed = false;
+    const rc = FAIR.roundCap(this.tier);
+    this._roundLeft = rc ? rc * this.maxHp : Infinity;
+    this._roundDmg = 0;
     for (const e of this.enemies) {
       if (e.dead) continue;
       e.cdLeft--;
@@ -272,12 +339,25 @@ export class Battle {
     if (this.buffs.shield && --this.buffs.shield.turns <= 0) { this.buffs.shield = null; ev.push({ t: 'shieldEnd' }); }
     for (const e of this.enemies) if (e.enrage && --e.enrage.turns <= 0) e.enrage = null;
     if (this.hpNow > 0 && this.leader.regen) ev.push({ ...this.healTeam(this.leader.regen * this.totalRcv), regen: true });
+    if (this._steadUsed && this.hpNow > 0) { this.stats.steadfast++; ev.push({ t: 'steadfast' }); }
+    if (this._roundDmg > 0) { this.stats.rounds++; this.stats.maxRound = Math.max(this.stats.maxRound, this._roundDmg / this.maxHp); }
+    this._roundLeft = Infinity;
+    this._stead = false;
+    this.markTelegraphs();
     if (this.hpNow <= 0) { this.hpNow = 0; this.over = 'lose'; ev.push({ t: 'defeat' }); }
     return ev;
   }
 
+  // how hard foes of this element bite this company: 1 + k·(mean elemental multiplier vs the heroes − 1)
+  elemGuard(el) {
+    const k = FAIR.elemDef(this.tier);
+    if (!k || !this.heroes.length) return 1;
+    const m = this.heroes.reduce((a, h) => a + guardMult(el, h.element), 0) / this.heroes.length;
+    return 1 + k * (m - 1);
+  }
+
   enemyDamage(e, mult) {
-    let d = e.atk * mult * (e.enrage ? e.enrage.mult : 1);
+    let d = e.atk * mult * (e.enrage ? e.enrage.mult : 1) * this.elemGuard(e.element);
     if (this.leader.dr) d *= 1 - this.leader.dr;
     if (this.buffs.shield) d *= 1 - this.buffs.shield.pct;
     return Math.max(1, Math.round(d));
@@ -287,13 +367,23 @@ export class Battle {
     const ev = [];
     const name = act.name;
     const base = { enemy: e.idx, name };
+    const tele = act === e.tele && this.isHeavy(act);
+    const capFrac = tele ? FAIR.teleCap(this.tier, e.boss) : FAIR.hitCap(this.tier, e.boss);
+    let capLeft = capFrac ? capFrac * this.maxHp : Infinity;
     const doAttack = (mult, hits = 1) => {
       for (let i = 0; i < hits; i++) {
-        const d = this.enemyDamage(e, mult);
+        let d = Math.min(this.enemyDamage(e, mult), Math.max(1, Math.round(capLeft)), Math.max(1, Math.round(this._roundLeft ?? Infinity)));
+        capLeft -= d;
+        if (this._roundLeft !== undefined) this._roundLeft -= d;
+        this._roundDmg = (this._roundDmg || 0) + d;
+        this.stats.maxHit = Math.max(this.stats.maxHit, d / this.maxHp);
+        if (!tele) this.stats.maxHitU = Math.max(this.stats.maxHitU || 0, d / this.maxHp);
+        if (this._stead && this.hpNow - d < 1) { d = Math.max(0, this.hpNow - 1); this._steadUsed = true; }
+        this.stats.lastBlow = { enemy: e.id, name: act.name || null, heavy: mult >= 1.4 || (hits > 1 && mult * hits >= 1.3), boss: e.boss, cd: e.tpl.phases ? e.tpl.phases[e.phase].cd : e.cd };
         this.hpNow -= d;
         this.stats.dmgTaken += d;
         this.stats.minHp = Math.min(this.stats.minHp, Math.max(0, this.hpNow) / this.maxHp);
-        ev.push({ t: 'enemyHit', enemy: e.idx, dmg: d, hitIdx: i, hits, heavy: mult >= 1.4 });
+        ev.push({ t: 'enemyHit', enemy: e.idx, dmg: Math.max(1, d), hitIdx: i, hits, heavy: mult >= 1.4 });
         if (this.hpNow <= 0) break;
       }
     };

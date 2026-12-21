@@ -61,6 +61,8 @@ export function recruit(save, id) {
 }
 
 // Rewards for winning a dungeon. Returns a summary for the victory screen.
+export const BENCH_XP = 0.5;
+
 export function grantRewards(save, dungeon, rng) {
   const first = !save.cleared[dungeon.id];
   const R = dungeon.rewards;
@@ -71,6 +73,14 @@ export function grantRewards(save, dungeon, rng) {
   for (const id of save.party) {
     const r = addXp(save, id, xp);
     if (r.levels > 0) out.levelUps.push({ id, ...r });
+  }
+  // heroes left at the Abbey train while the company is away (half the experience), so following
+  // the Abbey's counsel and changing the team for each road never leaves the new faces far behind
+  out.benchXp = Math.round(xp * BENCH_XP);
+  out.benchUps = [];
+  for (const id of Object.keys(save.heroes)) if (!save.party.includes(id)) {
+    const r = addXp(save, id, out.benchXp);
+    if (r.levels > 0) out.benchUps.push({ id, ...r });
   }
   // shards: first clear gives the listed shards; repeats give each with 60% chance plus one random enemy shard
   for (const s of R.shards || []) if (first || rng() < 0.6) give(s);

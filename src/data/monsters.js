@@ -80,7 +80,7 @@ export const MONSTERS = {
     name: 'Drowned Brother', element: TIDE, hp: 1.6, atk: 1.2, def: 0.6, cd: 2,
     art: { arch: 'wraith', variant: 'monk' },
     lore: 'They still keep the hours. At Lauds and Vespers they rise from the flooded choir and chant, water pouring from their mouths, and anything living in the nave is invited to join them.',
-    ai: { cycle: [atk(1, 'Psalm of Salt'), { t: 'ward', combos: 4, turns: 2, name: 'Vow of Silence' }, atk(1.5, 'Undertow')] },
+    ai: { cycle: [atk(1, 'Psalm of Salt'), { t: 'ward', combos: 3, turns: 2, name: 'Vow of Silence' }, atk(1.5, 'Undertow')] },
   },
   abbess: {
     name: 'Abbess Merrowyn', element: TIDE, hp: 13, atk: 1.6, def: 1, cd: 2, boss: true, size: 1.3,
@@ -91,7 +91,7 @@ export const MONSTERS = {
       preempt: { t: 'haste', secs: 2, turns: 3, name: 'Tolling of the Drowned Bell' },
       cycle: [atk(1, 'Brine Lash'), atk(1.2, 'Tidal Censure'), { t: 'blight', n: 4, mult: 0.6, name: 'Salt Tears' }],
       triggers: [
-        { hpBelow: 0.6, act: { t: 'ward', combos: 6, turns: 3, name: 'Choir of the Drowned' } },
+        { hpBelow: 0.6, act: { t: 'ward', combos: 4, turns: 2, name: 'Choir of the Drowned' } },
         { hpBelow: 0.3, act: { t: 'heal', pct: 0.15, name: 'Requiem' } },
       ],
     },
@@ -182,7 +182,7 @@ export const MONSTERS = {
       preempt: { t: 'elemWard', elem: GLOAM, turns: 3, name: 'Light Unbearable' },
       cycle: [atk(1, 'Wing of Judgement'), { t: 'bind', n: 2, turns: 2, mult: 0.6, name: 'Gaze of the Six Wings' }, atk(1.5, 'Lance of Dawn')],
       triggers: [
-        { hpBelow: 0.6, act: { t: 'ward', combos: 6, turns: 2, name: 'Halo of Thorns' } },
+        { hpBelow: 0.6, act: { t: 'ward', combos: 5, turns: 2, name: 'Halo of Thorns' } },
         { hpBelow: 0.3, act: { t: 'elemWard', elem: GLOAM, turns: 2, mult: 1.2, name: 'Zeal' } },
       ],
     },
@@ -254,7 +254,7 @@ export const MONSTERS = {
     ai: { cycle: [atk(1.2, 'Gnaw'), { t: 'convert', from: [GRACE], to: BLIGHT, mult: 0.6, name: 'Devour Mercy' }] },
   },
   vharos: {
-    name: 'Vharos', element: EMBER, hp: 60, atk: 2.2, def: 2, cd: 1, boss: true, final: true, size: 2.1,
+    name: 'Vharos', element: EMBER, hp: 40, atk: 1.5, def: 2, cd: 1, boss: true, final: true, size: 2.1,
     title: 'The Eclipse Wyrm, Eater of Wellsprings',
     art: { arch: 'wyrm', variant: 'eclipse' },
     lore: 'Before the world there was the Hearthfire of Heaven, and coiled about it, Vharos, who was hunger with wings. When the Hearthfire burst rather than be swallowed, Vharos fell with its five sparks and was chained beneath the world by the Five Saints. It has been eating the chain, link by link, for one thousand one hundred and seven years. It is nearly through.',
@@ -271,7 +271,7 @@ export const MONSTERS = {
       cycle: [atk(0.8, 'Rend'), atk(1.1, 'Wellspring Fire'), { t: 'blight', n: 4, mult: 0.4, name: 'Ash of Worlds' }, atk(0.8, 'Rend'), { t: 'attack', mult: 0.4, hits: 4, name: 'Five-Fold Breath' }],
       triggers: [
         { hpBelow: 0.8, act: { t: 'bind', n: 2, turns: 2, mult: 0.6, name: 'Tidal Coil' } },
-        { hpBelow: 0.6, act: { t: 'ward', combos: 6, turns: 2, name: 'Bramble Scale' } },
+        { hpBelow: 0.6, act: { t: 'ward', combos: 5, turns: 2, name: 'Bramble Scale' } },
         { hpBelow: 0.4, act: { t: 'elemWard', elem: GLOAM, turns: 2, mult: 0.5, name: 'Stolen Sun' } },
         { hpBelow: 0.2, act: { t: 'veil', turns: 2, mult: 1.0, name: 'The Last Eclipse' } },
         { hpBelow: 0.1, act: { t: 'enrage', mult: 1.5, turns: 99, name: 'Hunger Without End' } },
